@@ -1,0 +1,14 @@
+# Ignore Eclipse metadata
+.metadata/
+.settings/
+.classpath
+.project
+bin/
+target/
+
+# Ignore Node modules
+node_modules/
+dist/
+
+# Ignore OS junk
+.DS_Store
