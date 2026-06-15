@@ -1,80 +1,94 @@
 package com.example.demo;
 
-import org.springframework.web.bind.annotation.*;
-import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
-import jakarta.servlet.http.HttpServletResponse;
-import java.io.IOException;
+import org.springframework.web.bind.annotation.*;
+import java.util.Map;
 import java.util.List;
 
 @RestController
-@RequestMapping("/api/reports")
-@CrossOrigin(origins = "*") // Open for integration via gateway layout
+@CrossOrigin(origins = "*")
 public class ReportController {
 
-    private final ReportRepository reportRepository;
+    @Autowired
+    private ReportRepository reportRepository;
 
-    public ReportController(ReportRepository reportRepository) {
-        this.reportRepository = reportRepository;
-    }
-
-    // 🟢 1. FETCH ALL REPORTS (Accessible by both USER and ADMIN)
-    @GetMapping
-    public ResponseEntity<?> getAllReports(@RequestHeader(value = "X-User-Role", defaultValue = "USER") String role) {
-        System.out.println("🔐 Accessing GET endpoint with Role: " + role);
+    // 🟢 1. THE READ ROUTE (GET)
+    @GetMapping("/gateway/reports")
+    public ResponseEntity<?> getAllReports() {
+        System.out.println("🛡️ BACKEND HIT: Sending all records...");
         List<TransactionReport> reports = reportRepository.findAll();
         return ResponseEntity.ok(reports);
     }
 
-    // 🛑 2. CREATE NEW REPORT (Strictly Requires ADMIN Role!)
-    @PostMapping
-    public ResponseEntity<?> createNewReport(
-            @RequestBody TransactionReport newReport,
+    // 🔵 2. THE CREATE ROUTE (POST)
+    @PostMapping("/gateway/reports")
+    public ResponseEntity<?> createReport(
+            @RequestBody TransactionReport report, 
             @RequestHeader(value = "X-User-Role", defaultValue = "USER") String role) {
         
-        System.out.println("🔐 Accessing POST endpoint with Role: " + role);
-        
-        // Explicit Role-Based Access Control (RBAC) Verification Check!
-        if (!"ADMIN".equalsIgnoreCase(role)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body("❌ ACCESS DENIED: You must have ADMIN privileges to generate or post transaction records.");
+        System.out.println("🛡️ BACKEND POST HIT! Java received Write Request.");
+        System.out.println("🛡️ Role Badge Read By Java: [" + role + "]");
+
+        if (!"ADMIN".equals(role)) {
+            System.out.println("❌ REJECTED: Role was not ADMIN.");
+            return ResponseEntity.status(403).body(Map.of(
+                "status", "BLOCKED BY BACKEND RBAC", 
+                "message", "Access Denied"
+            ));
         }
 
-        // If validation passes, commit transaction to PostgreSQL
-        TransactionReport savedReport = reportRepository.save(newReport);
-        return ResponseEntity.status(HttpStatus.CREATED).body(savedReport);
+        System.out.println("✅ APPROVED: Saving record to PostgreSQL...");
+        report.setStatus("PENDING");
+        TransactionReport savedReport = reportRepository.save(report); 
+        
+        return ResponseEntity.status(201).body(savedReport);
     }
 
-    // 📄 3. GENERATE & DOWNLOAD REAL-TIME PDF REPORT (Strictly Requires ADMIN Role!)
-    @GetMapping("/download")
-    public void downloadPDFReport(
-            @RequestHeader(value = "X-User-Role", defaultValue = "USER") String role,
-            HttpServletResponse response) throws IOException {
+    // 🟡 3. THE UPDATE ROUTE (PUT)
+    @PutMapping("/gateway/reports/{id}")
+    public ResponseEntity<?> updateReport(
+            @PathVariable Long id, 
+            @RequestBody TransactionReport updatedData,
+            @RequestHeader(value = "X-User-Role", defaultValue = "USER") String role) {
         
-        System.out.println("🔐 Accessing PDF Generation Download with Role: " + role);
-        
-        // Block standard users from triggering generation workloads
-        if (!"ADMIN".equalsIgnoreCase(role)) {
-            response.sendError(HttpStatus.FORBIDDEN.value(), "❌ ACCESS DENIED: Only system administrators can generate document downloads.");
-            return;
+        System.out.println("🛡️ BACKEND UPDATE HIT! Target ID: " + id);
+
+        if (!"ADMIN".equals(role)) {
+            System.out.println("❌ REJECTED: User lacks Edit Privileges.");
+            return ResponseEntity.status(403).body(Map.of("error", "Access Denied"));
         }
 
-        // 1. Configure the HTTP Response settings to tell the browser it is a PDF download
-        response.setContentType("application/pdf");
-        response.setHeader("Content-Disposition", "attachment; filename=eSamvidhan_Audit_Report.pdf");
+        return reportRepository.findById(id).map(existingReport -> {
+            existingReport.setStatus(updatedData.getStatus());
+            reportRepository.save(existingReport);
+            System.out.println("✅ APPROVED: Record " + id + " updated to " + updatedData.getStatus());
+            return ResponseEntity.ok(existingReport);
+        }).orElseGet(() -> ResponseEntity.status(404).body(null));
+    }
+
+    // 🔴 4. THE DELETE ROUTE (DELETE)
+    @DeleteMapping("/gateway/reports/{id}")
+    public ResponseEntity<?> deleteReport(
+            @PathVariable Long id, 
+            @RequestHeader(value = "X-User-Role", defaultValue = "USER") String role) {
         
-        // 2. Extract the absolute latest data metrics from PostgreSQL
-        List<TransactionReport> allReports = reportRepository.findAll();
-        
-        // 3. Robust Execution Framework to safely process OpenPDF operations (FIXED)
-        try {
-            ReportExportService exporter = new ReportExportService();
-            exporter.exportToPDF(response, allReports);
-        } catch (Exception e) {
-            System.err.println("❌ ERROR DURING PDF ARCHITECTURE GENERATION: " + e.getMessage());
-            if (!response.isCommitted()) {
-                response.sendError(HttpStatus.INTERNAL_SERVER_ERROR.value(), "Failed to generate system governance PDF audit sheet.");
-            }
+        System.out.println("🛡️ BACKEND DELETE HIT! Target ID: " + id);
+
+        if (!"ADMIN".equals(role)) {
+            System.out.println("❌ REJECTED: User lacks Delete Privileges.");
+            return ResponseEntity.status(403).body(Map.of(
+                "status", "BLOCKED BY BACKEND RBAC", 
+                "message", "Access Denied"
+            ));
+        }
+
+        if (reportRepository.existsById(id)) {
+            reportRepository.deleteById(id);
+            System.out.println("✅ APPROVED: Record " + id + " permanently deleted.");
+            return ResponseEntity.ok(Map.of("message", "Record successfully deleted"));
+        } else {
+            return ResponseEntity.status(404).body(Map.of("error", "Record not found"));
         }
     }
 }

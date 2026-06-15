@@ -2,69 +2,93 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import requests
+from typing import Optional
 
 app = FastAPI(title="E-Samvidhan API Gateway", version="1.0.0")
 
-# Enable CORS so our React frontend can talk to the gateway without issues
+# 🛡️ CORS FIREWALL
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:5173", "*"], 
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# The destination URL where your Spring Boot backend engine is idling on port 8002
-SPRING_BOOT_URL = "http://localhost:8002/api/reports"
+SPRING_BOOT_BASE_URL = "http://localhost:8002"
 
 @app.get("/gateway/reports")
-def forward_get_reports(x_user_role: str = Header(default="USER")):
-    """Intercepts frontend GET requests and proxies them down to Spring Boot"""
-    print(f"📡 GATEWAY INTERCEPTED GET: Forwarding with role header -> {x_user_role}")
-    
+def forward_get_reports(
+    x_user_role: str = Header(default="USER"),
+    authorization: Optional[str] = Header(default=None)
+):
     try:
         headers = {"X-User-Role": x_user_role}
-        response = requests.get(SPRING_BOOT_URL, headers=headers)
+        if authorization:
+            headers["Authorization"] = authorization
+            
+        response = requests.get(f"{SPRING_BOOT_BASE_URL}/gateway/reports", headers=headers)
+        if response.status_code != 200:
+            return JSONResponse(status_code=response.status_code, content={"error": "Backend rejected request"})
         return response.json()
     except requests.exceptions.ConnectionError:
         raise HTTPException(status_code=503, detail="Backend Spring Boot service is offline!")
 
 @app.post("/gateway/reports")
-async def forward_post_report(request: Request, x_user_role: str = Header(default="USER")):
-    """Intercepts frontend POST payloads and proxies them down to Spring Boot"""
-    print(f"📡 GATEWAY INTERCEPTED POST: Forwarding with role header -> {x_user_role}")
-    
-    body = await request.json()
+async def forward_create_report(
+    request: Request, 
+    x_user_role: str = Header(default="USER"),
+    authorization: Optional[str] = Header(default=None)
+):
     try:
         headers = {"X-User-Role": x_user_role}
-        response = requests.post(SPRING_BOOT_URL, json=body, headers=headers)
-        
-        # If Spring Boot rejected it with 403 Forbidden, bubble that up to the user!
-        if response.status_code == 403:
-            return {"status": "BLOCKED BY BACKEND RBAC", "message": response.text}
+        if authorization:
+            headers["Authorization"] = authorization
             
+        body = await request.json()
+        response = requests.post(f"{SPRING_BOOT_BASE_URL}/gateway/reports", headers=headers, json=body)
+        
+        if response.status_code not in [200, 201]:
+            return JSONResponse(status_code=response.status_code, content={"error": "Backend rejected write request"})
         return response.json()
     except requests.exceptions.ConnectionError:
         raise HTTPException(status_code=503, detail="Backend Spring Boot service is offline!")
 
-@app.get("/gateway/reports/download")
-def forward_download_report(x_user_role: str = Header(default="USER")):
-    """Intercepts PDF generation requests and pipes the raw binary output back up"""
-    print(f"📡 GATEWAY INTERCEPTED DOWNLOAD: Validating clearance role -> {x_user_role}")
-    
+@app.delete("/gateway/reports/{report_id}")
+def forward_delete_report(
+    report_id: int, 
+    x_user_role: str = Header(default="USER"),
+    authorization: Optional[str] = Header(default=None)
+):
     try:
         headers = {"X-User-Role": x_user_role}
-        # Hit the dedicated download path on our Java API layer
-        response = requests.get(f"{SPRING_BOOT_URL}/download", headers=headers)
-        
-        # Bubble up explicit 403 blocks if a standard USER attempts a bypass
-        if response.status_code == 403:
-            return JSONResponse(
-                status_code=403, 
-                content={"status": "BLOCKED BY BACKEND RBAC", "message": "Access Denied"}
-            )
+        if authorization:
+            headers["Authorization"] = authorization
             
-        # Return the pure binary document file format directly to the web client
-        return Response(content=response.content, media_type="application/pdf")
+        response = requests.delete(f"{SPRING_BOOT_BASE_URL}/gateway/reports/{report_id}", headers=headers)
+        return Response(content=response.content, status_code=response.status_code, media_type="application/json")
     except requests.exceptions.ConnectionError:
         raise HTTPException(status_code=503, detail="Backend Spring Boot service is offline!")
+        # ==========================================
+# 🟢 NODE.JS MICROSERVICE ROUTING (FEEDBACK)
+# ==========================================
+NODE_JS_BASE_URL = "http://localhost:3000"
+
+@app.get("/gateway/feedback")
+def forward_get_feedback():
+    print("📡 GATEWAY: Routing GET request to Node.js Microservice")
+    try:
+        response = requests.get(f"{NODE_JS_BASE_URL}/api/feedback")
+        return response.json()
+    except requests.exceptions.ConnectionError:
+        raise HTTPException(status_code=503, detail="Node.js Feedback service is offline!")
+
+@app.post("/gateway/feedback")
+async def forward_create_feedback(request: Request):
+    print("📡 GATEWAY: Routing POST request to Node.js Microservice")
+    try:
+        body = await request.json()
+        response = requests.post(f"{NODE_JS_BASE_URL}/api/feedback", json=body)
+        return response.json()
+    except requests.exceptions.ConnectionError:
+        raise HTTPException(status_code=503, detail="Node.js Feedback service is offline!")
